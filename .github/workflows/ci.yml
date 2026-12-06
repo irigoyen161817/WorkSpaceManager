@@ -263,9 +263,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Preparar credenciales
+        env:
+          SA_PASSWORD: ${{ secrets.MSSQL_SA_PASSWORD }}
         run: |
+          # SQL Server exige 8+ caracteres de al menos tres tipos (mayúsculas, minúsculas, dígitos, símbolos).
+          # Se comprueba aquí para que una credencial inválida falle antes de tocar producción.
+          classes=0
+          for re in '[A-Z]' '[a-z]' '[0-9]' '[^A-Za-z0-9]'; do echo "$SA_PASSWORD" | grep -q "$re" && classes=$((classes+1)); done
+          if [ ${#SA_PASSWORD} -lt 8 ] || [ $classes -lt 3 ]; then
+            echo "::error::MSSQL_SA_PASSWORD no cumple la política de SQL Server (longitud ${#SA_PASSWORD}, tipos de carácter $classes de 4)"
+            exit 1
+          fi
           umask 077
-          echo "MSSQL_SA_PASSWORD=${{ secrets.MSSQL_SA_PASSWORD }}" > deploy/.env
+          # Compose interpola $ en el .env: se escapa como $$.
+          printf 'MSSQL_SA_PASSWORD=%s\n' "${SA_PASSWORD//\$/\$\$}" > deploy/.env
           tag="$(git rev-parse --short HEAD)"
           echo "BOOKING_SERVICE_TAG=$tag" >> deploy/.env
           echo "SPACE_SERVICE_TAG=$tag" >> deploy/.env
