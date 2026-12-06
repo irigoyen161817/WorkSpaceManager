@@ -97,7 +97,10 @@ def collect(gh, env, since):
         if created < since:
             continue
         statuses, _ = gh.get(f"/deployments/{d['id']}/statuses")
-        final = statuses[0] if statuses else {"state": "pending", "created_at": d["created_at"]}
+        # GitHub marca como "inactive" el despliegue anterior cuando otro termina con
+        # éxito: el resultado real es el último estado que no sea "inactive".
+        final = next((s for s in statuses if s["state"] != "inactive"),
+                     {"state": "pending", "created_at": d["created_at"]})
         deployments.append({
             "id": d["id"], "sha": d["sha"], "ref": d["ref"], "created_at": created,
             "state": final["state"], "finished_at": ts(final["created_at"]),
