@@ -45,9 +45,7 @@ public class BookingApiTests(BookingApiFactory factory) : IClassFixture<BookingA
             purpose = "integration test"
         });
         var payload = await create.Content.ReadAsStringAsync();
-        Assert.True(create.StatusCode == HttpStatusCode.OK, $"{(int)create.StatusCode}: {payload}
-{string.Join("
-", ErrorLogCapture.Errors)}");
+        Assert.True(create.StatusCode == HttpStatusCode.OK, $"{(int)create.StatusCode}: {payload} " + string.Join(" | ", ErrorLogCapture.Errors));
 
         using var body = JsonDocument.Parse(payload);
         var id = body.RootElement.GetProperty("data").GetProperty("id").GetGuid();
