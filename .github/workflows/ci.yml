@@ -1,328 +1,342 @@
-name: CI/CD Pipeline
+# Pipeline de integración y entrega continua del monorepo WorkSpaceManager.
+# - Pull request a master: detección de cambios, build y pruebas aisladas por servicio,
+#   SAST (CodeQL), calidad (SonarCloud), secretos (gitleaks), SCA, SBOM con diff y code churn.
+# - Push a master: lo mismo y, si todo pasa, despliegue en producción (runner self-hosted).
+name: CI/CD
 
 on:
-  push:
-    branches: [ main, develop ]
   pull_request:
-    branches: [ main ]
+    branches: [master]
+  push:
+    branches: [master]
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   DOTNET_VERSION: '8.0.x'
-  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: 1
   DOTNET_NOLOGO: true
-  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
 
 jobs:
-  test:
-    name: Build and Test
+  # ---------------------------------------------------------------- detección de cambios
+  changes:
+    name: Detectar cambios
     runs-on: ubuntu-latest
-    
-    services:
-      sqlserver:
-        image: mcr.microsoft.com/mssql/server:2022-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      services: ${{ steps.matrix.outputs.services }}
+      deploy: ${{ steps.matrix.outputs.deploy }}
+      any_dotnet: ${{ steps.matrix.outputs.any_dotnet }}
+      changes: ${{ steps.filter.outputs.changes }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: .github/path-filters.yml
+      - name: Matriz de servicios afectados
+        id: matrix
         env:
-          SA_PASSWORD: YourStrong@Passw0rd
-          ACCEPT_EULA: Y
-          MSSQL_PID: Developer
-        ports:
-          - 1433:1433
-        options: >-
-          --health-cmd "/opt/mssql-tools/bin/sqlcmd -S localhost -U sa -P YourStrong@Passw0rd -Q 'SELECT 1'"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-      
-      redis:
-        image: redis:7-alpine
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-    
-    steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-      with:
-        fetch-depth: 0  # Shallow clones should be disabled for better analysis
-    
-    - name: Setup .NET
-      uses: actions/setup-dotnet@v4
-      with:
-        dotnet-version: ${{ env.DOTNET_VERSION }}
-    
-    - name: Cache NuGet packages
-      uses: actions/cache@v3
-      with:
-        path: ~/.nuget/packages
-        key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj') }}
-        restore-keys: |
-          ${{ runner.os }}-nuget-
-    
-    - name: Restore dependencies
-      run: dotnet restore
-    
-    - name: Build solution
-      run: dotnet build --configuration Release --no-restore
-    
-    - name: Run unit tests
-      run: |
-        dotnet test src/Tests/Unit/HeadlessDMS.Tests.Unit \
-          --configuration Release \
-          --no-build \
-          --verbosity normal \
-          --collect:"XPlat Code Coverage" \
-          --results-directory ./TestResults/Unit \
-          --logger trx
-    
-    - name: Run integration tests
-      run: |
-        dotnet test src/Tests/Integration/HeadlessDMS.Tests.Integration \
-          --configuration Release \
-          --no-build \
-          --verbosity normal \
-          --collect:"XPlat Code Coverage" \
-          --results-directory ./TestResults/Integration \
-          --logger trx
-      env:
-        ConnectionStrings__DefaultConnection: "Server=localhost,1433;Database=HeadlessDMS_Test;User Id=sa;Password=YourStrong@Passw0rd;TrustServerCertificate=true;"
-        ConnectionStrings__Redis: "localhost:6379"
-    
-    - name: Merge coverage reports
-      run: |
-        dotnet tool install -g dotnet-reportgenerator-globaltool
-        reportgenerator \
-          -reports:"TestResults/**/coverage.cobertura.xml" \
-          -targetdir:"TestResults/Coverage" \
-          -reporttypes:"Cobertura;HtmlInline_AzurePipelines"
-    
-    - name: Upload coverage to Codecov
-      uses: codecov/codecov-action@v3
-      with:
-        file: ./TestResults/Coverage/Cobertura.xml
-        flags: unittests
-        name: codecov-umbrella
-        fail_ci_if_error: false
-    
-    - name: Upload test results
-      uses: actions/upload-artifact@v3
-      if: always()
-      with:
-        name: test-results
-        path: TestResults/
-    
-    - name: Publish test results
-      uses: dorny/test-reporter@v1
-      if: always()
-      with:
-        name: Test Results
-        path: 'TestResults/**/*.trx'
-        reporter: dotnet-trx
+          CHANGED: ${{ steps.filter.outputs.changes }}
+        run: |
+          # En workflow_dispatch se reconstruye todo.
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then CHANGED=$(jq -c '[.[].name]' .github/services.json); fi
+          services=$(jq -c --argjson changed "$CHANGED" '[.[] | select(.name as $n | $changed | index($n))]' .github/services.json)
+          deploy=$(echo "$services" | jq -c '[.[] | select(.deploy) | .name]')
+          echo "services=$services" >> "$GITHUB_OUTPUT"
+          echo "deploy=$deploy" >> "$GITHUB_OUTPUT"
+          echo "any_dotnet=$(echo "$services" | jq 'length > 0')" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Entregables afectados"
+            echo "Cambios detectados: \`$CHANGED\`"
+            echo
+            echo "Servicios .NET a construir: \`$(echo "$services" | jq -c '[.[].name]')\`"
+            echo
+            echo "Servicios a desplegar: \`$deploy\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
-  security:
-    name: Security Scan
+  # ---------------------------------------------------------------- build y pruebas por servicio
+  build-test:
+    name: Build y pruebas · ${{ matrix.service.name }}
+    needs: changes
+    if: needs.changes.outputs.any_dotnet == 'true'
     runs-on: ubuntu-latest
-    needs: test
-    
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(needs.changes.outputs.services) }}
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-    
-    - name: Setup .NET
-      uses: actions/setup-dotnet@v4
-      with:
-        dotnet-version: ${{ env.DOTNET_VERSION }}
-    
-    - name: Restore dependencies
-      run: dotnet restore
-    
-    - name: Run security scan
-      run: |
-        dotnet list package --vulnerable --include-transitive 2>&1 | tee security-scan.log
-        if grep -q "has the following vulnerable packages" security-scan.log; then
-          echo "Vulnerable packages found!"
-          exit 1
-        fi
-    
-    - name: Upload security scan results
-      uses: actions/upload-artifact@v3
-      if: always()
-      with:
-        name: security-scan
-        path: security-scan.log
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', 'Directory.Build.props') }}
+          restore-keys: nuget-${{ runner.os }}-
+      - name: Compilar
+        run: dotnet build "${{ matrix.service.project }}" -c Release
+      - name: Pruebas unitarias
+        if: matrix.service.unit != ''
+        run: >
+          dotnet test "${{ matrix.service.unit }}" -c Release
+          --logger "trx;LogFileName=unit.trx" --results-directory TestResults
+          --collect:"XPlat Code Coverage"
+      - name: Pruebas de integración (SQL Server efímero con Testcontainers)
+        if: matrix.service.integration != ''
+        run: >
+          dotnet test "${{ matrix.service.integration }}" -c Release
+          --logger "trx;LogFileName=integration.trx" --results-directory TestResults
+          --collect:"XPlat Code Coverage"
+      - name: Resumen de pruebas
+        if: always() && (matrix.service.unit != '' || matrix.service.integration != '')
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import glob, xml.etree.ElementTree as ET
+          ns = {"t": "http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}
+          print("### Pruebas · ${{ matrix.service.name }}\n\n| Fichero | Total | Superadas | Fallidas |\n|---|---:|---:|---:|")
+          for f in sorted(glob.glob("TestResults/*.trx")):
+              c = ET.parse(f).getroot().find(".//t:Counters", ns).attrib
+              print(f"| {f.split('/')[-1]} | {c['total']} | {c['passed']} | {c['failed']} |")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-results-${{ matrix.service.name }}
+          path: TestResults/
+          if-no-files-found: ignore
+      - name: Clean code (formato y estilo)
+        continue-on-error: true
+        run: |
+          dotnet format "${{ matrix.service.project }}" --verify-no-changes --severity warn --report format-report.json \
+            && echo "✅ dotnet format sin incidencias" >> "$GITHUB_STEP_SUMMARY" \
+            || { echo "⚠️ dotnet format: $(jq '[.[].FileChanges[]] | length' format-report.json) avisos de estilo (no bloquea; la quality gate es SonarCloud)" >> "$GITHUB_STEP_SUMMARY"; exit 1; }
 
-  docker:
-    name: Docker Build
+  # ---------------------------------------------------------------- SAST
+  codeql:
+    name: SAST · CodeQL (${{ matrix.language }})
+    needs: changes
     runs-on: ubuntu-latest
-    needs: test
-    
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: csharp
+            build-mode: manual
+          - language: javascript-typescript
+            build-mode: none
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-    
-    - name: Set up Docker Buildx
-      uses: docker/setup-buildx-action@v3
-    
-    - name: Build Docker image
-      uses: docker/build-push-action@v5
-      with:
-        context: .
-        file: ./Dockerfile
-        push: false
-        tags: headlessdms:latest
-        cache-from: type=gha
-        cache-to: type=gha,mode=max
-    
-    - name: Test Docker image
-      run: |
-        docker run --rm --entrypoint="" headlessdms:latest dotnet --version
-    
-    - name: Scan Docker image for vulnerabilities
-      uses: aquasecurity/trivy-action@master
-      with:
-        image-ref: 'headlessdms:latest'
-        format: 'sarif'
-        output: 'trivy-results.sarif'
-    
-    - name: Upload Trivy scan results
-      uses: github/codeql-action/upload-sarif@v2
-      if: always()
-      with:
-        sarif_file: 'trivy-results.sarif'
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        if: matrix.language == 'csharp'
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+      - uses: github/codeql-action/init@v3
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          queries: security-and-quality
+      - name: Compilar para CodeQL
+        if: matrix.build-mode == 'manual'
+        run: dotnet build WorkSpaceManager.sln -c Release
+      - uses: github/codeql-action/analyze@v3
+        with:
+          category: /language:${{ matrix.language }}
 
-  quality:
-    name: Code Quality
+  # ---------------------------------------------------------------- calidad
+  sonarcloud:
+    name: Calidad · SonarCloud
+    needs: changes
     runs-on: ubuntu-latest
-    needs: test
-    
+    env:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-      with:
-        fetch-depth: 0
-    
-    - name: Setup .NET
-      uses: actions/setup-dotnet@v4
-      with:
-        dotnet-version: ${{ env.DOTNET_VERSION }}
-    
-    - name: Cache SonarCloud packages
-      uses: actions/cache@v3
-      with:
-        path: ~/.sonar/cache
-        key: ${{ runner.os }}-sonar
-        restore-keys: ${{ runner.os }}-sonar
-    
-    - name: Install SonarCloud scanner
-      run: |
-        dotnet tool install --global dotnet-sonarscanner
-    
-    - name: Build and analyze
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-      run: |
-        if [ -n "${{ secrets.SONAR_TOKEN }}" ]; then
-          dotnet-sonarscanner begin \
-            /k:"manudocman" \
-            /o:"your-org" \
-            /d:sonar.login="${{ secrets.SONAR_TOKEN }}" \
-            /d:sonar.host.url="https://sonarcloud.io" \
-            /d:sonar.cs.opencover.reportsPaths="TestResults/**/coverage.opencover.xml"
-          
-          dotnet build --configuration Release
-          
-          dotnet test --configuration Release \
-            --collect:"XPlat Code Coverage" \
-            --results-directory ./TestResults \
-            -- DataCollectionRunSettings.DataCollectors.DataCollector.Configuration.Format=opencover
-          
-          dotnet-sonarscanner end /d:sonar.login="${{ secrets.SONAR_TOKEN }}"
-        else
-          echo "SonarCloud token not configured, skipping analysis"
-        fi
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        if: env.SONAR_TOKEN != ''
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-dotnet@v4
+        if: env.SONAR_TOKEN != ''
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+      - name: Análisis y quality gate
+        if: env.SONAR_TOKEN != ''
+        run: |
+          dotnet tool install --global dotnet-sonarscanner
+          dotnet sonarscanner begin \
+            /k:"irigoyen161817_WorkSpaceManager" /o:"irigoyen161817" \
+            /d:sonar.host.url="https://sonarcloud.io" /d:sonar.token="$SONAR_TOKEN" \
+            /d:sonar.cs.opencover.reportsPaths="**/coverage.opencover.xml" \
+            /d:sonar.exclusions="**/WebApp/**,**/MobileApp/**,workspace_manager_slides/**" \
+            /d:sonar.qualitygate.wait=true
+          dotnet build WorkSpaceManager.sln -c Release
+          dotnet test tests/BookingService.UnitTests -c Release --no-build \
+            --collect:"XPlat Code Coverage" -- DataCollectionRunSettings.DataCollectors.DataCollector.Configuration.Format=opencover
+          dotnet test tests/SpaceManagementService.UnitTests -c Release --no-build \
+            --collect:"XPlat Code Coverage" -- DataCollectionRunSettings.DataCollectors.DataCollector.Configuration.Format=opencover
+          dotnet sonarscanner end /d:sonar.token="$SONAR_TOKEN"
+      - name: Aviso si falta el token
+        if: env.SONAR_TOKEN == ''
+        run: echo "⚠️ SONAR_TOKEN no configurado, análisis de SonarCloud omitido" >> "$GITHUB_STEP_SUMMARY"
 
-  deploy-staging:
-    name: Deploy to Staging
+  # ---------------------------------------------------------------- secretos
+  secrets:
+    name: Revisión de secretos · gitleaks
     runs-on: ubuntu-latest
-    needs: [test, security, docker, quality]
-    if: github.ref == 'refs/heads/develop'
-    environment: staging
-    
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-    
-    - name: Deploy to staging
-      run: |
-        echo "Deploying to staging environment..."
-        # Add your staging deployment commands here
-        # Example: kubectl apply -f k8s/ --namespace=headlessdms-staging
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  deploy-production:
-    name: Deploy to Production
+  # ---------------------------------------------------------------- SCA en pull requests
+  dependency-review:
+    name: SCA · dependency review
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    needs: [test, security, docker, quality]
-    if: github.ref == 'refs/heads/main'
-    environment: production
-    
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-    
-    - name: Deploy to production
-      run: |
-        echo "Deploying to production environment..."
-        # Add your production deployment commands here
-        # Example: kubectl apply -f k8s/ --namespace=headlessdms-production
+      - uses: actions/checkout@v4
+      - uses: actions/dependency-review-action@v4
+        with:
+          fail-on-severity: high
+          deny-licenses: GPL-3.0-only, AGPL-3.0-only
+          comment-summary-in-pr: on-failure
 
-  release:
-    name: Create Release
+  # ---------------------------------------------------------------- SBOM, cambios y churn
+  sbom:
+    name: SBOM, detección de cambios y code churn
     runs-on: ubuntu-latest
-    needs: [test, security, docker, quality]
-    if: github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')
-    
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-      with:
-        fetch-depth: 0
-    
-    - name: Setup .NET
-      uses: actions/setup-dotnet@v4
-      with:
-        dotnet-version: ${{ env.DOTNET_VERSION }}
-    
-    - name: Build release artifacts
-      run: |
-        dotnet publish src/Services/RepositoryService \
-          --configuration Release \
-          --output ./artifacts/RepositoryService \
-          --self-contained false
-    
-    - name: Create release
-      uses: actions/create-release@v1
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      with:
-        tag_name: v${{ github.run_number }}
-        release_name: Release v${{ github.run_number }}
-        body: |
-          ## Changes in this Release
-          
-          ${{ github.event.head_commit.message }}
-          
-          ## Artifacts
-          
-          - Docker image: `headlessdms:v${{ github.run_number }}`
-          - Kubernetes manifests: Available in `k8s/` directory
-          
-          ## Installation
-          
-          See [README.md](README.md) for installation instructions.
-        draft: false
-        prerelease: false
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Rango de comparación
+        id: range
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "base=${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event.before }}" != "" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]; then
+            echo "base=${{ github.event.before }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "base=$(git rev-parse HEAD~1)" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Instalar syft
+        id: syft
+        uses: anchore/sbom-action/download-syft@v0
+      - name: SBOM de la versión actual y de la base (CycloneDX)
+        run: |
+          ${{ steps.syft.outputs.cmd }} dir:. -o cyclonedx-json=sbom-head.cdx.json -q
+          git worktree add ../base "${{ steps.range.outputs.base }}"
+          ${{ steps.syft.outputs.cmd }} dir:../base -o cyclonedx-json=sbom-base.cdx.json -q
+      - name: Diferencias entre SBOM
+        run: python3 scripts/sbom_diff.py sbom-base.cdx.json sbom-head.cdx.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Code churn del cambio
+        run: python3 scripts/churn.py "${{ steps.range.outputs.base }}" "${{ github.sha }}" churn.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom-y-churn
+          path: |
+            sbom-*.cdx.json
+            churn.json
 
+  # ---------------------------------------------------------------- despliegue
+  deploy:
+    name: Despliegue en producción
+    needs: [changes, build-test, codeql, sonarcloud, secrets, sbom]
+    if: >
+      always() && github.event_name == 'push' && github.ref == 'refs/heads/master' &&
+      needs.changes.outputs.deploy != '[]' &&
+      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    runs-on: [self-hosted, linux, gpi2]
+    environment:
+      name: production
+      url: http://localhost:5001/health
+    concurrency:
+      group: production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      issues: write
+      deployments: write
+    env:
+      COMPOSE: docker compose -f deploy/docker-compose.yml --env-file deploy/.env
+    steps:
+      - uses: actions/checkout@v4
+      - name: Preparar credenciales
+        run: |
+          umask 077
+          echo "MSSQL_SA_PASSWORD=${{ secrets.MSSQL_SA_PASSWORD }}" > deploy/.env
+          tag="$(git rev-parse --short HEAD)"
+          echo "BOOKING_SERVICE_TAG=$tag" >> deploy/.env
+          echo "SPACE_SERVICE_TAG=$tag" >> deploy/.env
+      - name: Construir imágenes de los servicios cambiados
+        run: |
+          services=$(echo '${{ needs.changes.outputs.deploy }}' | jq -r '.[]' | tr '\n' ' ')
+          echo "SERVICES=$services" >> "$GITHUB_ENV"
+          $COMPOSE build $services
+      - name: Guardar versión anterior para rollback
+        run: |
+          for s in $SERVICES; do
+            id=$($COMPOSE ps -q "$s" 2>/dev/null || true)
+            if [ -n "$id" ]; then docker tag "$(docker inspect -f '{{.Image}}' "$id")" "wsm/$s:previous"; fi
+          done
+      - name: Desplegar
+        run: $COMPOSE up -d sqlserver $SERVICES
+      - name: Smoke test
+        run: |
+          urls=""
+          for s in $SERVICES; do
+            case $s in booking-service) urls="$urls http://localhost:5001";; space-service) urls="$urls http://localhost:5002";; esac
+          done
+          scripts/smoke.sh $urls
+      - name: Rollback a la versión anterior
+        if: failure()
+        run: |
+          for s in $SERVICES; do
+            if docker image inspect "wsm/$s:previous" >/dev/null 2>&1; then
+              docker tag "wsm/$s:previous" "wsm/$s:rollback"
+              var=$(echo "$s" | tr 'a-z-' 'A-Z_')_TAG
+              sed -i "s/^$var=.*/$var=rollback/" deploy/.env
+            fi
+          done
+          $COMPOSE up -d --no-deps $SERVICES || true
+      - name: Abrir incidencia por despliegue fallido
+        if: failure()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.issues.create({
+              owner: context.repo.owner, repo: context.repo.repo,
+              title: `Incidente: despliegue fallido de ${context.sha.substring(0, 7)}`,
+              labels: ['incident', 'deployment-failure'],
+              body: [
+                'Despliegue en producción fallido; se ha hecho rollback a la versión anterior.',
+                '',
+                `deployment: ${context.sha}`,
+                `run: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+              ].join('\n'),
+            });
+      - name: Limpiar credenciales
+        if: always()
+        run: rm -f deploy/.env

@@ -1,0 +1,64 @@
+# Monitorización de producción. Cada 5 minutos el runner del contenedor comprueba /health.
+# Si un servicio cae, abre una incidencia (etiqueta "incident") y la cierra cuando se restaura.
+# El tiempo entre apertura y cierre es el que usa el workflow DORA para calcular el MTTR.
+name: Monitor producción
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: monitor
+  cancel-in-progress: false
+
+jobs:
+  health:
+    runs-on: [self-hosted, linux, gpi2]
+    steps:
+      - name: Comprobar servicios
+        id: check
+        run: |
+          down=""
+          if [ -z "$(docker ps -aq --filter label=com.docker.compose.project=wsm-prod)" ]; then
+            echo "Producción aún no desplegada; no se comprueba"; echo "down=" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          for pair in booking-service=5001 space-service=5002; do
+            name=${pair%%=*}; port=${pair##*=}
+            code=$(curl -s -o /dev/null -m 5 -w '%{http_code}' "http://localhost:$port/health" || true)
+            echo "$name -> $code"
+            [ "$code" = "200" ] || down="$down $name"
+          done
+          deployed=$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' wsm-prod-booking-service-1 2>/dev/null || echo unknown)
+          echo "down=$(echo $down | xargs)" >> "$GITHUB_OUTPUT"
+          echo "version=$deployed" >> "$GITHUB_OUTPUT"
+      - name: Abrir o cerrar incidencia
+        uses: actions/github-script@v7
+        env:
+          DOWN: ${{ steps.check.outputs.down }}
+          VERSION: ${{ steps.check.outputs.version }}
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const open = await github.paginate(github.rest.issues.listForRepo,
+              { owner, repo, state: 'open', labels: 'incident,monitor' });
+            const down = process.env.DOWN;
+            if (down && open.length === 0) {
+              await github.rest.issues.create({ owner, repo,
+                title: `Incidente: servicio caído (${down})`,
+                labels: ['incident', 'monitor'],
+                body: [`Alerta del monitor: /health no responde 200 en ${down}.`, '',
+                       `deployment: ${process.env.VERSION}`, `detectado: ${new Date().toISOString()}`].join('\n') });
+              core.notice(`Incidencia abierta: ${down}`);
+            } else if (!down) {
+              for (const issue of open) {
+                await github.rest.issues.createComment({ owner, repo, issue_number: issue.number,
+                  body: `Servicio restaurado: /health responde 200 (${new Date().toISOString()}).` });
+                await github.rest.issues.update({ owner, repo, issue_number: issue.number, state: 'closed' });
+                core.notice(`Incidencia #${issue.number} cerrada`);
+              }
+            }

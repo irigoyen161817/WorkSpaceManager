@@ -1,0 +1,7 @@
+[
+  { "name": "booking-service", "project": "WorkSpaceManager_FullStack/src/Services/BookingService/BookingService.csproj", "dll": "WorkSpaceManager.BookingService.dll", "unit": "tests/BookingService.UnitTests", "integration": "tests/BookingService.IntegrationTests", "deploy": true },
+  { "name": "space-service", "project": "WorkSpaceManager_FullStack/src/Services/SpaceManagementService/SpaceManagementService.csproj", "dll": "WorkSpaceManager.SpaceManagementService.dll", "unit": "tests/SpaceManagementService.UnitTests", "integration": "", "deploy": true },
+  { "name": "identity-service", "project": "WorkSpaceManager_FullStack/src/Services/Identity/IdentityService.csproj", "dll": "WorkSpaceManager.IdentityService.dll", "unit": "", "integration": "", "deploy": false },
+  { "name": "audit-service", "project": "WorkSpaceManager_FullStack/src/Services/Audit/AuditService.csproj", "dll": "WorkSpaceManager.AuditService.dll", "unit": "", "integration": "", "deploy": false },
+  { "name": "api-gateway", "project": "WorkSpaceManager_FullStack/src/Services/ApiGateway/ApiGateway.csproj", "dll": "WorkSpaceManager.ApiGateway.dll", "unit": "", "integration": "", "deploy": false }
+]

@@ -1,0 +1,21 @@
+# Preparación de versiones. release-please lee los Conventional Commits de master y mantiene
+# una PR de release por servicio con el siguiente número SemVer y su CHANGELOG. Al fusionarla
+# crea el tag <servicio>-vX.Y.Z y la release de GitHub.
+name: Release
+
+on:
+  push:
+    branches: [master]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: googleapis/release-please-action@v4
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json

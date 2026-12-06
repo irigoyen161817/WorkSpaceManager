@@ -1,0 +1,61 @@
+# Métricas DORA. Se calculan con la API de GitHub (deployments, commits, PR e incidencias)
+# tras cada ejecución del pipeline, cada lunes y bajo demanda. El informe queda en el resumen
+# del workflow, como artefacto y en la incidencia fija «Cuadro de mando DORA».
+name: DORA
+
+on:
+  workflow_run:
+    workflows: ['CI/CD']
+    types: [completed]
+  issues:
+    types: [closed]
+  schedule:
+    - cron: '0 7 * * 1'
+  workflow_dispatch:
+    inputs:
+      days:
+        description: Ventana en días
+        default: '30'
+
+permissions:
+  contents: read
+  deployments: read
+  issues: write
+  pull-requests: read
+
+concurrency:
+  group: dora
+  cancel-in-progress: true
+
+jobs:
+  metrics:
+    # Al cerrarse una incidencia cambia el MTTR; el resto de issues no afectan.
+    if: github.event_name != 'issues' || contains(github.event.issue.labels.*.name, 'incident')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Calcular métricas
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 scripts/dora/dora_metrics.py --repo "$GITHUB_REPOSITORY" --env production \
+            --days "${{ github.event.inputs.days || '30' }}" --out dora
+          cat dora.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dora-${{ github.run_number }}
+          path: dora.*
+      - name: Actualizar el cuadro de mando en Issues
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const { owner, repo } = context.repo;
+            const body = fs.readFileSync('dora.md', 'utf8');
+            const [board] = await github.paginate(github.rest.issues.listForRepo,
+              { owner, repo, state: 'open', labels: 'dora-report' });
+            if (board) {
+              await github.rest.issues.update({ owner, repo, issue_number: board.number, body });
+            } else {
+              await github.rest.issues.create({ owner, repo, title: 'Cuadro de mando DORA', labels: ['dora-report'], body });
+            }
