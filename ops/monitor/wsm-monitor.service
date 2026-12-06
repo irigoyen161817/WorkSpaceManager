@@ -1,0 +1,9 @@
+[Unit]
+Description=Lanza el monitor de producción de WorkSpaceManager (workflow_dispatch)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=alumno
+ExecStart=/usr/local/bin/wsm-monitor-trigger.sh

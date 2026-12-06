@@ -1,4 +1,7 @@
 # Monitorización de producción. Cada 5 minutos el runner del contenedor comprueba /health.
+# El cron de GitHub no se dispara de forma fiable en el fork, así que la ejecución periódica
+# la lanza un timer de systemd del contenedor (ops/monitor/) con workflow_dispatch;
+# el schedule se mantiene como respaldo.
 # Si un servicio cae, abre una incidencia (etiqueta "incident"). Cuando todos los servicios
 # responden, cierra las incidencias abiertas, también las de despliegues fallidos.
 # El tiempo entre apertura y cierre es el que usa el workflow DORA para calcular el MTTR.

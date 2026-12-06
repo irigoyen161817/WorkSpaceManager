@@ -1,0 +1,4 @@
+[
+  {"name": "web-app", "dir": "WorkSpaceManager_FullStack/src/WebApp", "check": "npm run build", "description": "Compilación de producción (TypeScript y empaquetado)"},
+  {"name": "mobile-app", "dir": "WorkSpaceManager_FullStack/src/MobileApp", "check": "npx tsc --noEmit", "description": "Comprobación de tipos de TypeScript, sin generar el APK"}
+]

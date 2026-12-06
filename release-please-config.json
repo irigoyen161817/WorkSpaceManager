@@ -21,6 +21,9 @@
     },
     "WorkSpaceManager_FullStack/src/WebApp": {
       "component": "web-app"
+    },
+    "WorkSpaceManager_FullStack/src/MobileApp": {
+      "component": "mobile-app"
     }
   },
   "bootstrap-sha": "5d398cb2c12976c8e4e9dc470f8dc761115a261a"

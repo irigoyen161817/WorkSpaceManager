@@ -1,0 +1,11 @@
+# Falsos positivos revisados el 06/12/2026: ejemplos de la documentación heredada, no credenciales reales.
+# - curl-auth-user: ejemplo de la guía de despliegue con el usuario por defecto de RabbitMQ en local.
+# - curl-auth-header: marcadores YOUR_TOKEN / YOUR_JWT_TOKEN en el README del gateway.
+# - generic-api-key: JWT de ejemplo truncados ("eyJhbGci...") en la respuesta documentada del login.
+3c1cf60c8b2b2eb1c8ee00bc26d0bc2364338206:WorkSpaceManager_Deployment_Guide.md:curl-auth-user:103
+3c1cf60c8b2b2eb1c8ee00bc26d0bc2364338206:docs/WorkSpaceManager_ Deployment Guide.md:curl-auth-user:103
+3c1cf60c8b2b2eb1c8ee00bc26d0bc2364338206:WorkSpaceManager_FullStack/src/Services/ApiGateway/README.md:curl-auth-header:118
+3c1cf60c8b2b2eb1c8ee00bc26d0bc2364338206:WorkSpaceManager_FullStack/src/Services/ApiGateway/README.md:curl-auth-header:181
+3c1cf60c8b2b2eb1c8ee00bc26d0bc2364338206:WorkSpaceManager_FullStack/src/Services/ApiGateway/README.md:curl-auth-header:185
+3c1cf60c8b2b2eb1c8ee00bc26d0bc2364338206:WorkSpaceManager_API_Documentation.md:generic-api-key:39
+3c1cf60c8b2b2eb1c8ee00bc26d0bc2364338206:WorkSpaceManager_API_Documentation.md:generic-api-key:41
