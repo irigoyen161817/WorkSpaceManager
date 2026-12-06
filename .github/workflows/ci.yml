@@ -220,14 +220,20 @@ jobs:
           else
             echo "base=$(git rev-parse HEAD~1)" >> "$GITHUB_OUTPUT"
           fi
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
       - name: Instalar syft
         id: syft
         uses: anchore/sbom-action/download-syft@v0
+      # syft obtiene los paquetes NuGet de los *.deps.json que genera la compilación,
+      # así que se compilan los dos árboles antes de inventariarlos.
       - name: SBOM de la versión actual y de la base (CycloneDX)
         run: |
-          ${{ steps.syft.outputs.cmd }} dir:. -o cyclonedx-json=sbom-head.cdx.json -q
           git worktree add ../base "${{ steps.range.outputs.base }}"
-          ${{ steps.syft.outputs.cmd }} dir:../base -o cyclonedx-json=sbom-base.cdx.json -q
+          for tree in . ../base; do dotnet build "$tree/WorkSpaceManager.sln" -c Release -v q -nologo; done
+          ${{ steps.syft.outputs.cmd }} dir:. -o cyclonedx-json=sbom-head.cdx.json -q
+          (cd ../base && ${{ steps.syft.outputs.cmd }} dir:. -o cyclonedx-json="$GITHUB_WORKSPACE/sbom-base.cdx.json" -q)
       - name: Diferencias entre SBOM
         run: python3 scripts/sbom_diff.py sbom-base.cdx.json sbom-head.cdx.json | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Code churn del cambio

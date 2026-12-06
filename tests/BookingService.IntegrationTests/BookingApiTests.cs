@@ -28,6 +28,9 @@ public class BookingApiTests(BookingApiFactory factory) : IClassFixture<BookingA
         var response = await factory.CreateClient().GetAsync("/health");
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("Healthy", body.RootElement.GetProperty("status").GetString());
+        Assert.True(body.RootElement.GetProperty("entries").EnumerateObject().Any());
     }
 
     [Fact]
