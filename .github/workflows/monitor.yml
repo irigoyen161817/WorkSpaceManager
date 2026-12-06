@@ -1,5 +1,6 @@
 # Monitorización de producción. Cada 5 minutos el runner del contenedor comprueba /health.
-# Si un servicio cae, abre una incidencia (etiqueta "incident") y la cierra cuando se restaura.
+# Si un servicio cae, abre una incidencia (etiqueta "incident"). Cuando todos los servicios
+# responden, cierra las incidencias abiertas, también las de despliegues fallidos.
 # El tiempo entre apertura y cierre es el que usa el workflow DORA para calcular el MTTR.
 name: Monitor producción
 
@@ -45,7 +46,7 @@ jobs:
           script: |
             const { owner, repo } = context.repo;
             const open = await github.paginate(github.rest.issues.listForRepo,
-              { owner, repo, state: 'open', labels: 'incident,monitor' });
+              { owner, repo, state: 'open', labels: 'incident' });
             const down = process.env.DOWN;
             if (down && open.length === 0) {
               await github.rest.issues.create({ owner, repo,
