@@ -40,13 +40,13 @@ public sealed class BookingApiFactory : WebApplicationFactory<Program>, IAsyncLi
 
         builder.ConfigureServices(services =>
         {
-            services.AddAuthentication(TestAuthHandler.Scheme)
-                .AddScheme<AuthenticationSchemeOptions, TestAuthHandler>(TestAuthHandler.Scheme, _ => { });
+            services.AddAuthentication(TestAuthHandler.SchemeName)
+                .AddScheme<AuthenticationSchemeOptions, TestAuthHandler>(TestAuthHandler.SchemeName, _ => { });
             services.PostConfigure<AuthenticationOptions>(o =>
             {
-                o.DefaultAuthenticateScheme = TestAuthHandler.Scheme;
-                o.DefaultChallengeScheme = TestAuthHandler.Scheme;
-                o.DefaultScheme = TestAuthHandler.Scheme;
+                o.DefaultAuthenticateScheme = TestAuthHandler.SchemeName;
+                o.DefaultChallengeScheme = TestAuthHandler.SchemeName;
+                o.DefaultScheme = TestAuthHandler.SchemeName;
             });
         });
     }
@@ -54,8 +54,12 @@ public sealed class BookingApiFactory : WebApplicationFactory<Program>, IAsyncLi
     public async Task InitializeAsync()
     {
         await _sql.StartAsync();
+        // El servicio no tiene migraciones de EF Core: al arrancar, Migrate() crea una base de datos
+        // vacía (solo __EFMigrationsHistory). Se recrea con el esquema completo del modelo.
         using var scope = Services.CreateScope();
-        await scope.ServiceProvider.GetRequiredService<BookingDbContext>().Database.EnsureCreatedAsync();
+        var db = scope.ServiceProvider.GetRequiredService<BookingDbContext>().Database;
+        await db.EnsureDeletedAsync();
+        await db.EnsureCreatedAsync();
     }
 
     async Task IAsyncLifetime.DisposeAsync()
@@ -70,7 +74,7 @@ internal sealed class TestAuthHandler(
     ILoggerFactory logger,
     UrlEncoder encoder) : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
 {
-    public const string Scheme = "Test";
+    public const string SchemeName = "Test";
 
     protected override Task<AuthenticateResult> HandleAuthenticateAsync()
     {
@@ -78,7 +82,7 @@ internal sealed class TestAuthHandler(
         [
             new Claim("sub", BookingApiFactory.UserId.ToString()),
             new Claim("tenant_id", BookingApiFactory.TenantId.ToString())
-        ], Scheme);
-        return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), Scheme)));
+        ], SchemeName);
+        return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), SchemeName)));
     }
 }
