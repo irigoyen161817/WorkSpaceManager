@@ -39,15 +39,15 @@ class AuthService {
         scheme: 'workspacemanager',
       });
 
-      const result = await AuthSession.startAsync({
-        authUrl: `${this.discovery.authorizationEndpoint}?${new URLSearchParams({
-          client_id: ENV.KEYCLOAK_CLIENT_ID,
-          redirect_uri: redirectUri,
-          response_type: 'code',
-          scope: 'openid profile email',
-        })}`,
-        returnUrl: redirectUri,
+      // startAsync se eliminó en expo-auth-session 5: se usa AuthRequest.
+      const request = new AuthSession.AuthRequest({
+        clientId: ENV.KEYCLOAK_CLIENT_ID,
+        redirectUri,
+        responseType: AuthSession.ResponseType.Code,
+        scopes: ['openid', 'profile', 'email'],
+        usePKCE: false,
       });
+      const result = await request.promptAsync(this.discovery);
 
       if (result.type === 'success' && result.params.code) {
         const tokenResponse = await this.exchangeCodeForToken(result.params.code, redirectUri);
