@@ -67,7 +67,7 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
         options.Authority = $"{keycloakAuthority}/realms/{keycloakRealm}";
         options.Audience = builder.Configuration["Keycloak:Audience"];
         options.RequireHttpsMetadata = false; // Set to true in production
-        
+
         options.TokenValidationParameters = new TokenValidationParameters
         {
             ValidateIssuer = true,
