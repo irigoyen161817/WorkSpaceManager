@@ -3,7 +3,6 @@ import { NavigationContainer } from '@react-navigation/native';
 import { StatusBar } from 'expo-status-bar';
 import { ActivityIndicator, View, StyleSheet } from 'react-native';
 import LoginScreen from './src/screens/LoginScreen';
-import ProfileScreen from './src/screens/ProfileScreen';
 import AppNavigator from './src/navigation/AppNavigator';
 import authService from './src/services/authService';
 
@@ -48,7 +47,7 @@ export default function App() {
       <StatusBar style="light" />
       {isAuthenticated ? (
         <NavigationContainer>
-          <AppNavigator />
+          <AppNavigator onLogout={handleLogout} />
         </NavigationContainer>
       ) : (
         <LoginScreen onLoginSuccess={handleLoginSuccess} />

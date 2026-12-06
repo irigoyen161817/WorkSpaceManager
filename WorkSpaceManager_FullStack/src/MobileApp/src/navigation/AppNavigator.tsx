@@ -1,4 +1,5 @@
 import React from 'react';
+import { Text } from 'react-native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import DashboardScreen from '../screens/DashboardScreen';
@@ -28,7 +29,11 @@ const BookingsStack = () => {
 };
 
 // Main Tab Navigator
-const AppNavigator = () => {
+interface AppNavigatorProps {
+  onLogout: () => void;
+}
+
+const AppNavigator: React.FC<AppNavigatorProps> = ({ onLogout }) => {
   return (
     <Tab.Navigator
       screenOptions={{
@@ -71,12 +76,13 @@ const AppNavigator = () => {
       />
       <Tab.Screen
         name="Profile"
-        component={ProfileScreen}
         options={{
           tabBarLabel: 'Profile',
           tabBarIcon: ({ color }) => <Text style={{ fontSize: 24 }}>👤</Text>,
         }}
-      />
+      >
+        {() => <ProfileScreen onLogout={onLogout} />}
+      </Tab.Screen>
     </Tab.Navigator>
   );
 };
