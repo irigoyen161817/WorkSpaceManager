@@ -1,6 +1,7 @@
 # Pipeline de integración y entrega continua del monorepo WorkSpaceManager.
 # - Pull request a master: detección de cambios, build y pruebas aisladas por servicio,
-#   SAST (CodeQL), calidad (SonarCloud), secretos (gitleaks), SCA, SBOM con diff y code churn.
+#   SAST y calidad (CodeQL), quality gate de cobertura y clean code, secretos (gitleaks), SCA,
+#   SBOM con diff y code churn.
 # - Push a master: lo mismo y, si todo pasa, despliegue en producción (runner self-hosted).
 name: CI/CD
 
@@ -75,6 +76,8 @@ jobs:
         service: ${{ fromJSON(needs.changes.outputs.services) }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
@@ -114,12 +117,28 @@ jobs:
           name: test-results-${{ matrix.service.name }}
           path: TestResults/
           if-no-files-found: ignore
-      - name: Clean code (formato y estilo)
-        continue-on-error: true
+      - name: Quality gate de cobertura
+        if: always() && matrix.service.min_coverage > 0
+        run: >
+          python3 scripts/coverage_gate.py "${{ matrix.service.assembly }}" "${{ matrix.service.min_coverage }}"
+          $(find TestResults -name coverage.cobertura.xml) | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Clean code en el código modificado
         run: |
-          dotnet format "${{ matrix.service.project }}" --verify-no-changes --severity warn --report format-report.json \
-            && echo "✅ dotnet format sin incidencias" >> "$GITHUB_STEP_SUMMARY" \
-            || { echo "⚠️ dotnet format: $(jq '[.[].FileChanges[]] | length' format-report.json) avisos de estilo (no bloquea; la quality gate es SonarCloud)" >> "$GITHUB_STEP_SUMMARY"; exit 1; }
+          base="${{ github.event.pull_request.base.sha || github.event.before }}"
+          git cat-file -e "$base" 2>/dev/null || base=$(git rev-parse HEAD~1)
+          dir=$(dirname "${{ matrix.service.project }}")
+          files=$(git diff --name-only --diff-filter=AM "$base" HEAD -- "$dir/*.cs" | sed "s|^$dir/||" | xargs)
+          if [ -z "$files" ]; then
+            echo "Clean code: sin ficheros .cs modificados en ${{ matrix.service.name }}" >> "$GITHUB_STEP_SUMMARY"; exit 0
+          fi
+          # Formato, estilo y analizadores de .NET solo sobre lo que cambia: la deuda heredada no bloquea,
+          # pero cualquier código nuevo o tocado debe cumplir las reglas.
+          cd "$dir"
+          if dotnet format "$(basename "${{ matrix.service.project }}")" --verify-no-changes --severity warn --include $files; then
+            echo "✅ Clean code: $files" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "❌ Clean code: incumplimientos de formato o estilo en $files" >> "$GITHUB_STEP_SUMMARY"; exit 1
+          fi
 
   # ---------------------------------------------------------------- SAST
   codeql:
@@ -154,46 +173,6 @@ jobs:
       - uses: github/codeql-action/analyze@v3
         with:
           category: /language:${{ matrix.language }}
-
-  # ---------------------------------------------------------------- calidad
-  sonarcloud:
-    name: Calidad · SonarCloud
-    needs: changes
-    runs-on: ubuntu-latest
-    env:
-      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-java@v4
-        if: env.SONAR_TOKEN != ''
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: actions/setup-dotnet@v4
-        if: env.SONAR_TOKEN != ''
-        with:
-          dotnet-version: ${{ env.DOTNET_VERSION }}
-      - name: Análisis y quality gate
-        if: env.SONAR_TOKEN != ''
-        run: |
-          dotnet tool install --global dotnet-sonarscanner
-          dotnet sonarscanner begin \
-            /k:"irigoyen161817_WorkSpaceManager" /o:"irigoyen161817" \
-            /d:sonar.host.url="https://sonarcloud.io" /d:sonar.token="$SONAR_TOKEN" \
-            /d:sonar.cs.opencover.reportsPaths="**/coverage.opencover.xml" \
-            /d:sonar.exclusions="**/WebApp/**,**/MobileApp/**,workspace_manager_slides/**" \
-            /d:sonar.qualitygate.wait=true
-          dotnet build WorkSpaceManager.sln -c Release
-          dotnet test tests/BookingService.UnitTests -c Release --no-build \
-            --collect:"XPlat Code Coverage" -- DataCollectionRunSettings.DataCollectors.DataCollector.Configuration.Format=opencover
-          dotnet test tests/SpaceManagementService.UnitTests -c Release --no-build \
-            --collect:"XPlat Code Coverage" -- DataCollectionRunSettings.DataCollectors.DataCollector.Configuration.Format=opencover
-          dotnet sonarscanner end /d:sonar.token="$SONAR_TOKEN"
-      - name: Aviso si falta el token
-        if: env.SONAR_TOKEN == ''
-        run: echo "⚠️ SONAR_TOKEN no configurado, análisis de SonarCloud omitido" >> "$GITHUB_STEP_SUMMARY"
 
   # ---------------------------------------------------------------- secretos
   secrets:
@@ -263,7 +242,7 @@ jobs:
   # ---------------------------------------------------------------- despliegue
   deploy:
     name: Despliegue en producción
-    needs: [changes, build-test, codeql, sonarcloud, secrets, sbom]
+    needs: [changes, build-test, codeql, secrets, sbom]
     if: >
       always() && github.event_name == 'push' && github.ref == 'refs/heads/master' &&
       needs.changes.outputs.deploy != '[]' &&
