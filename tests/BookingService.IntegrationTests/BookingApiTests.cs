@@ -44,9 +44,10 @@ public class BookingApiTests(BookingApiFactory factory) : IClassFixture<BookingA
             endTime = "11:00:00",
             purpose = "integration test"
         });
-        Assert.Equal(HttpStatusCode.OK, create.StatusCode);
+        var payload = await create.Content.ReadAsStringAsync();
+        Assert.True(create.StatusCode == HttpStatusCode.OK, $"{(int)create.StatusCode}: {payload}");
 
-        using var body = JsonDocument.Parse(await create.Content.ReadAsStringAsync());
+        using var body = JsonDocument.Parse(payload);
         var id = body.RootElement.GetProperty("data").GetProperty("id").GetGuid();
 
         var get = await client.GetAsync($"/api/bookings/{id}");
