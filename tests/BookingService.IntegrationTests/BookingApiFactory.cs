@@ -43,6 +43,7 @@ public sealed class BookingApiFactory : WebApplicationFactory<Program>, IAsyncLi
                 ["Keycloak:Audience"] = "test"
             }));
 
+        builder.ConfigureLogging(logging => logging.AddProvider(new ErrorLogCapture()));
         builder.ConfigureServices(services =>
         {
             services.AddAuthentication(TestAuthHandler.SchemeName)
