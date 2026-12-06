@@ -21,6 +21,11 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# bash con pipefail: sin él, un «script | tee» da por buena la ejecución aunque el script falle.
+defaults:
+  run:
+    shell: bash
+
 env:
   DOTNET_VERSION: '8.0.x'
   DOTNET_NOLOGO: true
@@ -293,6 +298,7 @@ jobs:
         app: ${{ fromJSON(needs.changes.outputs.frontends) }}
     defaults:
       run:
+        shell: bash
         working-directory: ${{ matrix.app.dir }}
     steps:
       - uses: actions/checkout@v4
