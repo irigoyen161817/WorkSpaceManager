@@ -13,6 +13,10 @@ def components(path):
         doc = json.load(fh)
     result = {}
     for comp in doc.get("components", []):
+        # Los componentes de tipo fichero llevan la ruta absoluta del árbol escaneado
+        # y no son dependencias: solo se comparan los paquetes.
+        if comp.get("type") == "file":
+            continue
         key = (comp.get("type", ""), comp.get("group", ""), comp.get("name", ""))
         result[key] = comp.get("version", "")
     return result

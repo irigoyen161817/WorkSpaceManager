@@ -226,13 +226,12 @@ jobs:
       - name: Instalar syft
         id: syft
         uses: anchore/sbom-action/download-syft@v0
-      # syft lee los paquetes NuGet de obj/project.assets.json, así que se restaura
-      # antes de inventariar. Se escanea desde dentro de cada árbol para que las rutas
-      # sean relativas y las dos versiones se puedan comparar.
+      # syft obtiene los paquetes NuGet de los *.deps.json que genera la compilación,
+      # así que se compilan los dos árboles antes de inventariarlos.
       - name: SBOM de la versión actual y de la base (CycloneDX)
         run: |
           git worktree add ../base "${{ steps.range.outputs.base }}"
-          for tree in . ../base; do dotnet restore "$tree/WorkSpaceManager.sln" -v q; done
+          for tree in . ../base; do dotnet build "$tree/WorkSpaceManager.sln" -c Release -v q -nologo; done
           ${{ steps.syft.outputs.cmd }} dir:. -o cyclonedx-json=sbom-head.cdx.json -q
           (cd ../base && ${{ steps.syft.outputs.cmd }} dir:. -o cyclonedx-json="$GITHUB_WORKSPACE/sbom-base.cdx.json" -q)
       - name: Diferencias entre SBOM
