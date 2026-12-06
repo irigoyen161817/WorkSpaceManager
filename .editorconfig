@@ -1,0 +1,9 @@
+# Reglas de mantenibilidad que usa el job de clean code del pipeline.
+# Solo se activan las métricas de complejidad y acoplamiento; el resto del estilo sigue igual.
+root = true
+
+[*.cs]
+# Complejidad ciclomática de un método por encima de 25.
+dotnet_diagnostic.CA1502.severity = warning
+# Acoplamiento excesivo de una clase o método con otros tipos.
+dotnet_diagnostic.CA1506.severity = warning

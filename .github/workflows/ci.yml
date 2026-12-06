@@ -1,8 +1,10 @@
 # Pipeline de integración y entrega continua del monorepo WorkSpaceManager.
-# - Pull request a master: detección de cambios y, por servicio y en jobs separados, build,
-#   pruebas unitarias, pruebas de integración, quality gate de cobertura y clean code; SAST (CodeQL), secretos (gitleaks), SCA,
+# - Pull request a master: detección de cambios y, por entregable y en jobs separados, build,
+#   pruebas unitarias, pruebas de integración, quality gate de cobertura (mínimo y no bajar de master),
+#   clean code y complejidad, build de los frontends; SAST (CodeQL), secretos (gitleaks), SCA,
 #   SBOM con diff y code churn.
 # - Push a master: lo mismo y, si todo pasa, despliegue en producción (runner self-hosted).
+#   Un cambio que solo toca el CHANGELOG de release-please no reconstruye ni despliega.
 name: CI/CD
 
 on:
@@ -39,20 +41,33 @@ jobs:
       unit: ${{ steps.matrix.outputs.unit }}
       integration: ${{ steps.matrix.outputs.integration }}
       coverage: ${{ steps.matrix.outputs.coverage }}
-      changes: ${{ steps.filter.outputs.changes }}
+      changes: ${{ steps.matrix.outputs.changed }}
+      frontends: ${{ steps.matrix.outputs.frontends }}
     steps:
       - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v3
         id: filter
         with:
           filters: .github/path-filters.yml
+          list-files: json
       - name: Matriz de servicios afectados
         id: matrix
         env:
           CHANGED: ${{ steps.filter.outputs.changes }}
+          FILTER: ${{ toJSON(steps.filter.outputs) }}
         run: |
+          # Un entregable cuyo único cambio es el CHANGELOG o version.txt que escribe release-please
+          # no se reconstruye ni se vuelve a desplegar: es la misma versión del código con otro nombre.
+          release_only=$(echo "$FILTER" | jq -c --argjson changed "$CHANGED" '
+            [ $changed[] as $n | select((.[$n + "_files"] // "[]" | fromjson) as $f
+              | ($f | length) > 0 and all($f[]; test("(CHANGELOG\\.md|version\\.txt)$"))) | $n ]')
+          CHANGED=$(jq -nc --argjson c "$CHANGED" --argjson r "$release_only" '$c - $r')
           # En workflow_dispatch se reconstruye todo.
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then CHANGED=$(jq -c '[.[].name]' .github/services.json); fi
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            CHANGED=$(jq -c '[.[].name] + ["web-app", "mobile-app"]' .github/services.json); release_only='[]'
+          fi
+          echo "changed=$CHANGED" >> "$GITHUB_OUTPUT"
+          echo "frontends=$(jq -c --argjson c "$CHANGED" '[.[] | select(.name as $n | $c | index($n))]' .github/frontends.json)" >> "$GITHUB_OUTPUT"
           services=$(jq -c --argjson changed "$CHANGED" '[.[] | select(.name as $n | $changed | index($n))]' .github/services.json)
           deploy=$(echo "$services" | jq -c '[.[] | select(.deploy) | .name]')
           echo "services=$services" >> "$GITHUB_OUTPUT"
@@ -64,6 +79,8 @@ jobs:
           {
             echo "### Entregables afectados"
             echo "Cambios detectados: \`$CHANGED\`"
+            echo
+            echo "Solo metadatos de release (no se reconstruyen): \`$release_only\`"
             echo
             echo "Servicios .NET a construir: \`$(echo "$services" | jq -c '[.[].name]')\`"
             echo
@@ -171,6 +188,9 @@ jobs:
     needs: [changes, unit-tests, integration-tests]
     if: always() && !cancelled() && needs.changes.outputs.coverage != '[]' && needs.changes.outputs.coverage != ''
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -181,10 +201,31 @@ jobs:
         with:
           pattern: tests-*-${{ matrix.service.name }}
           path: TestResults
+      - name: Cobertura de master (línea base)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Último artefacto de cobertura publicado por un push a master para este servicio.
+          id=$(gh api "repos/${{ github.repository }}/actions/artifacts?name=coverage-baseline-${{ matrix.service.name }}&per_page=50" \
+            --jq '[.artifacts[] | select(.expired | not) | select(.workflow_run.head_branch == "master")][0].id // empty')
+          if [ -n "$id" ]; then
+            gh api "repos/${{ github.repository }}/actions/artifacts/$id/zip" > baseline.zip && unzip -o -q baseline.zip
+          fi
+          [ -f coverage.json ] && cat coverage.json || echo "Sin línea base todavía"
       - name: Quality gate de cobertura (unitarias + integración)
         run: >
           python3 scripts/coverage_gate.py "${{ matrix.service.assembly }}" "${{ matrix.service.min_coverage }}"
+          --baseline coverage.json --out coverage-new.json
           $(find TestResults -name coverage.cobertura.xml) | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Publicar la nueva línea base
+        if: success() && github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+        run: mv coverage-new.json coverage.json
+      - uses: actions/upload-artifact@v4
+        if: success() && github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+        with:
+          name: coverage-baseline-${{ matrix.service.name }}
+          path: coverage.json
+          retention-days: 90
 
   # ---------------------------------------------------------------- calidad: clean code
   clean-code:
@@ -219,6 +260,60 @@ jobs:
             echo "✅ Clean code: $files" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "❌ Clean code: incumplimientos de formato o estilo en $files" >> "$GITHUB_STEP_SUMMARY"; exit 1
+          fi
+      - name: Complejidad y acoplamiento en el código modificado
+        run: |
+          # CA1502 (complejidad ciclomática > 25) y CA1506 (acoplamiento de clases excesivo) se activan
+          # en .editorconfig. dotnet format no las corrige, así que se leen los avisos del build:
+          # se informa del total del servicio y se bloquea solo si aparecen en los ficheros modificados.
+          base="${{ github.event.pull_request.base.sha || github.event.before }}"
+          git cat-file -e "$base" 2>/dev/null || base=$(git rev-parse HEAD~1)
+          dir=$(dirname "${{ matrix.service.project }}")
+          dotnet build "${{ matrix.service.project }}" -c Release -nologo -v q --no-incremental 2>&1 \
+            | grep -E 'warning CA150[26]' | sed -E 's|^.*/'"$dir"'/||; s| \[.*$||' | sort -u > metrics.txt || true
+          changed=$(git diff --name-only --diff-filter=AM "$base" HEAD -- "$dir/*.cs" | sed "s|^$dir/||")
+          blocking=$(for f in $changed; do grep -F "$f(" metrics.txt; done || true)
+          {
+            echo "#### Complejidad · ${{ matrix.service.name }}"
+            echo "Avisos CA1502/CA1506 en todo el servicio (deuda heredada): $(wc -l < metrics.txt)"
+            if [ -n "$blocking" ]; then echo; echo "❌ En los ficheros modificados:"; echo '```'; echo "$blocking"; echo '```'
+            else echo; echo "✅ Ningún método o clase modificado supera los umbrales"; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          [ -z "$blocking" ]
+
+  # ---------------------------------------------------------------- frontends
+  frontend:
+    name: Frontend · ${{ matrix.app.name }}
+    needs: changes
+    if: needs.changes.outputs.frontends != '[]' && needs.changes.outputs.frontends != ''
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        app: ${{ fromJSON(needs.changes.outputs.frontends) }}
+    defaults:
+      run:
+        working-directory: ${{ matrix.app.dir }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: ${{ matrix.app.dir }}/package*.json
+      - name: Instalar dependencias
+        # Con lockfile se instala exactamente lo bloqueado; sin él (app móvil heredada), se resuelve.
+        run: if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
+      - name: ${{ matrix.app.description }}
+        # Los avisos de ESLint heredados se informan pero no bloquean; los errores de compilación sí.
+        env:
+          CI: false
+        run: |
+          if ${{ matrix.app.check }} 2>&1 | tee check.log; then
+            echo "✅ ${{ matrix.app.name }}: ${{ matrix.app.description }}" >> "$GITHUB_STEP_SUMMARY"
+          else
+            { echo "❌ ${{ matrix.app.name }}: ${{ matrix.app.description }}"; echo '```'; grep -E 'error|Error' check.log | head -20; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
           fi
 
   # ---------------------------------------------------------------- SAST
@@ -317,8 +412,8 @@ jobs:
           (cd ../base && ${{ steps.syft.outputs.cmd }} dir:. -o cyclonedx-json="$GITHUB_WORKSPACE/sbom-base.cdx.json" -q)
       - name: Diferencias entre SBOM
         run: python3 scripts/sbom_diff.py sbom-base.cdx.json sbom-head.cdx.json | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Code churn del cambio
-        run: python3 scripts/churn.py "${{ steps.range.outputs.base }}" "${{ github.sha }}" churn.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Code churn (cambio y últimos 30 días)
+        run: python3 scripts/churn.py "${{ steps.range.outputs.base }}" "${{ github.sha }}" churn.json --days 30 | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: sbom-y-churn
