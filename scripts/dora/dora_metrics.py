@@ -23,7 +23,10 @@ import urllib.parse
 import urllib.request
 
 API = "https://api.github.com"
-HOTFIX = re.compile(r"^(revert|fix\(hotfix\)|hotfix)", re.IGNORECASE)
+# Un despliegue requirió una corrección urgente si el siguiente viene de una PR con la etiqueta
+# "hotfix" o es una reversión (título de PR o mensaje de commit que empieza por revert).
+HOTFIX_LABEL = "hotfix"
+REVERT = re.compile(r"^revert", re.IGNORECASE)
 
 
 class GitHub:
@@ -150,19 +153,28 @@ def lead_times(gh, deployments):
     return result
 
 
+def is_hotfix(gh, sha):
+    """El commit desplegado es un merge, así que se mira la PR que lo originó: su etiqueta
+    hotfix o su título. Sin PR, el mensaje del propio commit."""
+    prs = gh.pulls_for_commit(sha)
+    if prs:
+        pr = prs[0]
+        return HOTFIX_LABEL in {l["name"] for l in pr.get("labels", [])} or bool(REVERT.match(pr["title"]))
+    commit, _ = gh.get(f"/commits/{sha}")
+    return bool(REVERT.match(commit["commit"]["message"]))
+
+
 def failed_deployments(gh, deployments, incidents):
     """Un despliegue cuenta como fallido si termina en failure/error, si una incidencia
-    lo referencia o si el siguiente despliegue es un hotfix o un revert."""
+    lo referencia o si el siguiente despliegue es un hotfix (etiqueta) o un revert."""
     failed = set()
     for idx, d in enumerate(deployments):
         if d["state"] in ("failure", "error"):
             failed.add(d["id"])
         if any(i["sha"] and d["sha"].startswith(i["sha"]) for i in incidents):
             failed.add(d["id"])
-        if idx + 1 < len(deployments):
-            nxt, _ = gh.get(f"/commits/{deployments[idx + 1]['sha']}")
-            if HOTFIX.match(nxt["commit"]["message"]):
-                failed.add(d["id"])
+        if idx + 1 < len(deployments) and is_hotfix(gh, deployments[idx + 1]["sha"]):
+            failed.add(d["id"])
     return failed
 
 
@@ -228,9 +240,9 @@ def main():
         "| Métrica | Valor | Nivel DORA |",
         "|---|---|---|",
         f"| Frecuencia de despliegue | {len(ok)} despliegues con éxito ({per_week:.2f}/semana) | {report['deployment_frequency']['level']} |",
-        f"| Lead time for changes (mediana) | {fmt(lt_median, ' h')} en {len(lts)} cambios | {fmt(report['lead_time_for_changes']['level'])} |",
+        f"| Lead time for changes (mediana) | {fmt(lt_median, ' h')} · cambios: {len(lts)} | {fmt(report['lead_time_for_changes']['level'])} |",
         f"| Change failure rate | {fmt(cfr, ' %')} ({len(failed)} de {len(finished)}) | {fmt(report['change_failure_rate']['level'])} |",
-        f"| MTTR (mediana) | {fmt(mttr, ' h')} en {len(restored)} incidentes cerrados | {fmt(report['mean_time_to_restore']['level'])} |",
+        f"| MTTR (mediana) | {fmt(mttr, ' h')} · incidencias cerradas: {len(restored)} | {fmt(report['mean_time_to_restore']['level'])} |",
         "",
         f"Despliegues por semana: {', '.join(f'{k}: {v}' for k, v in sorted(by_week.items())) or 'ninguno'}.",
         f"Incidencias abiertas: {report['mean_time_to_restore']['open']}.",
