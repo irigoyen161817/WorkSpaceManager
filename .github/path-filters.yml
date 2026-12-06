@@ -1,4 +1,5 @@
 # Cada entregable se reconstruye solo si cambian sus fuentes, sus pruebas o las librerías Shared.
+# Los servicios desplegados también dependen de la definición del entorno (deploy/).
 shared: &shared
   - 'WorkSpaceManager_FullStack/src/Shared/**'
   - 'Directory.Build.props'
@@ -6,10 +7,12 @@ booking-service:
   - *shared
   - 'WorkSpaceManager_FullStack/src/Services/BookingService/**'
   - 'tests/BookingService.*/**'
+  - 'deploy/**'
 space-service:
   - *shared
   - 'WorkSpaceManager_FullStack/src/Services/SpaceManagementService/**'
   - 'tests/SpaceManagementService.*/**'
+  - 'deploy/**'
 identity-service:
   - *shared
   - 'WorkSpaceManager_FullStack/src/Services/Identity/**'

@@ -4,11 +4,24 @@
   "include-component-in-tag": true,
   "separate-pull-requests": true,
   "packages": {
-    "WorkSpaceManager_FullStack/src/Services/BookingService": { "component": "booking-service" },
-    "WorkSpaceManager_FullStack/src/Services/SpaceManagementService": { "component": "space-service" },
-    "WorkSpaceManager_FullStack/src/Services/Identity": { "component": "identity-service" },
-    "WorkSpaceManager_FullStack/src/Services/Audit": { "component": "audit-service" },
-    "WorkSpaceManager_FullStack/src/Services/ApiGateway": { "component": "api-gateway" },
-    "WorkSpaceManager_FullStack/src/WebApp": { "component": "web-app" }
-  }
+    "WorkSpaceManager_FullStack/src/Services/BookingService": {
+      "component": "booking-service"
+    },
+    "WorkSpaceManager_FullStack/src/Services/SpaceManagementService": {
+      "component": "space-service"
+    },
+    "WorkSpaceManager_FullStack/src/Services/Identity": {
+      "component": "identity-service"
+    },
+    "WorkSpaceManager_FullStack/src/Services/Audit": {
+      "component": "audit-service"
+    },
+    "WorkSpaceManager_FullStack/src/Services/ApiGateway": {
+      "component": "api-gateway"
+    },
+    "WorkSpaceManager_FullStack/src/WebApp": {
+      "component": "web-app"
+    }
+  },
+  "bootstrap-sha": "5d398cb"
 }
