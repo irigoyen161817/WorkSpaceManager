@@ -1,0 +1,66 @@
+# Entorno de producción de la POC, desplegado por el runner self-hosted del contenedor.
+# Las credenciales llegan en deploy/.env, que genera el pipeline a partir de los secretos de GitHub.
+name: wsm-prod
+
+x-dotnet-service: &dotnet-service
+  restart: unless-stopped
+  depends_on:
+    sqlserver:
+      condition: service_healthy
+  environment: &dotnet-env
+    ASPNETCORE_ENVIRONMENT: Production
+    Keycloak__Authority: http://keycloak:8080
+    Keycloak__Realm: alpha-bank-realm
+    Keycloak__Audience: workspace-manager-api
+
+services:
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    restart: unless-stopped
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: Developer
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:?falta MSSQL_SA_PASSWORD}
+    volumes:
+      - sqldata:/var/opt/mssql
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  booking-service:
+    <<: *dotnet-service
+    image: wsm/booking-service:${BOOKING_SERVICE_TAG:-latest}
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args:
+        PROJECT: WorkSpaceManager_FullStack/src/Services/BookingService/BookingService.csproj
+        DLL: WorkSpaceManager.BookingService.dll
+        VERSION: ${BOOKING_SERVICE_TAG:-latest}
+    environment:
+      <<: *dotnet-env
+      ConnectionStrings__DefaultConnection: Server=sqlserver;Database=WSM_Booking;User Id=sa;Password=${MSSQL_SA_PASSWORD};TrustServerCertificate=True;
+    ports:
+      - "5001:8080"
+
+  space-service:
+    <<: *dotnet-service
+    image: wsm/space-service:${SPACE_SERVICE_TAG:-latest}
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args:
+        PROJECT: WorkSpaceManager_FullStack/src/Services/SpaceManagementService/SpaceManagementService.csproj
+        DLL: WorkSpaceManager.SpaceManagementService.dll
+        VERSION: ${SPACE_SERVICE_TAG:-latest}
+    environment:
+      <<: *dotnet-env
+      ConnectionStrings__DefaultConnection: Server=sqlserver;Database=WSM_Space;User Id=sa;Password=${MSSQL_SA_PASSWORD};TrustServerCertificate=True;
+    ports:
+      - "5002:8080"
+
+volumes:
+  sqldata:
