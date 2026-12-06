@@ -1,6 +1,6 @@
 # Pipeline de integración y entrega continua del monorepo WorkSpaceManager.
-# - Pull request a master: detección de cambios, build y pruebas aisladas por servicio,
-#   SAST y calidad (CodeQL), quality gate de cobertura y clean code, secretos (gitleaks), SCA,
+# - Pull request a master: detección de cambios y, por servicio y en jobs separados, build,
+#   pruebas unitarias, pruebas de integración, quality gate de cobertura y clean code; SAST (CodeQL), secretos (gitleaks), SCA,
 #   SBOM con diff y code churn.
 # - Push a master: lo mismo y, si todo pasa, despliegue en producción (runner self-hosted).
 name: CI/CD
@@ -36,6 +36,9 @@ jobs:
       services: ${{ steps.matrix.outputs.services }}
       deploy: ${{ steps.matrix.outputs.deploy }}
       any_dotnet: ${{ steps.matrix.outputs.any_dotnet }}
+      unit: ${{ steps.matrix.outputs.unit }}
+      integration: ${{ steps.matrix.outputs.integration }}
+      coverage: ${{ steps.matrix.outputs.coverage }}
       changes: ${{ steps.filter.outputs.changes }}
     steps:
       - uses: actions/checkout@v4
@@ -55,6 +58,9 @@ jobs:
           echo "services=$services" >> "$GITHUB_OUTPUT"
           echo "deploy=$deploy" >> "$GITHUB_OUTPUT"
           echo "any_dotnet=$(echo "$services" | jq 'length > 0')" >> "$GITHUB_OUTPUT"
+          echo "unit=$(echo "$services" | jq -c '[.[] | select(.unit != "")]')" >> "$GITHUB_OUTPUT"
+          echo "integration=$(echo "$services" | jq -c '[.[] | select(.integration != "")]')" >> "$GITHUB_OUTPUT"
+          echo "coverage=$(echo "$services" | jq -c '[.[] | select(.min_coverage > 0)]')" >> "$GITHUB_OUTPUT"
           {
             echo "### Entregables afectados"
             echo "Cambios detectados: \`$CHANGED\`"
@@ -64,9 +70,125 @@ jobs:
             echo "Servicios a desplegar: \`$deploy\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # ---------------------------------------------------------------- build y pruebas por servicio
-  build-test:
-    name: Build y pruebas · ${{ matrix.service.name }}
+  # ---------------------------------------------------------------- build por servicio
+  # Cada tipo de comprobación va en su propio job y en su propia máquina efímera: un fallo
+  # en las pruebas unitarias no impide ver el resultado de las de integración ni del clean code.
+  build:
+    name: Build · ${{ matrix.service.name }}
+    needs: changes
+    if: needs.changes.outputs.any_dotnet == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(needs.changes.outputs.services) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', 'Directory.Build.props') }}
+          restore-keys: nuget-${{ runner.os }}-
+      - name: Compilar
+        run: dotnet build "${{ matrix.service.project }}" -c Release
+
+  # ---------------------------------------------------------------- pruebas unitarias
+  unit-tests:
+    name: Pruebas unitarias · ${{ matrix.service.name }}
+    needs: changes
+    if: needs.changes.outputs.unit != '[]' && needs.changes.outputs.unit != ''
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(needs.changes.outputs.unit) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', 'Directory.Build.props') }}
+          restore-keys: nuget-${{ runner.os }}-
+      - name: Pruebas unitarias (EF Core InMemory)
+        run: >
+          dotnet test "${{ matrix.service.unit }}" -c Release
+          --logger "trx;LogFileName=unit.trx" --results-directory TestResults
+          --collect:"XPlat Code Coverage"
+      - name: Resumen
+        if: always()
+        run: python3 scripts/test_summary.py "Pruebas unitarias · ${{ matrix.service.name }}" TestResults >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tests-unit-${{ matrix.service.name }}
+          path: TestResults/
+          if-no-files-found: ignore
+
+  # ---------------------------------------------------------------- pruebas de integración
+  integration-tests:
+    name: Pruebas de integración · ${{ matrix.service.name }}
+    needs: changes
+    if: needs.changes.outputs.integration != '[]' && needs.changes.outputs.integration != ''
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(needs.changes.outputs.integration) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', 'Directory.Build.props') }}
+          restore-keys: nuget-${{ runner.os }}-
+      - name: Pruebas de integración (SQL Server efímero con Testcontainers)
+        run: >
+          dotnet test "${{ matrix.service.integration }}" -c Release
+          --logger "trx;LogFileName=integration.trx" --results-directory TestResults
+          --collect:"XPlat Code Coverage"
+      - name: Resumen
+        if: always()
+        run: python3 scripts/test_summary.py "Pruebas de integración · ${{ matrix.service.name }}" TestResults >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tests-integration-${{ matrix.service.name }}
+          path: TestResults/
+          if-no-files-found: ignore
+
+  # ---------------------------------------------------------------- calidad: cobertura
+  coverage:
+    name: Calidad · cobertura · ${{ matrix.service.name }}
+    needs: [changes, unit-tests, integration-tests]
+    if: always() && !cancelled() && needs.changes.outputs.coverage != '[]' && needs.changes.outputs.coverage != ''
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(needs.changes.outputs.coverage) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: tests-*-${{ matrix.service.name }}
+          path: TestResults
+      - name: Quality gate de cobertura (unitarias + integración)
+        run: >
+          python3 scripts/coverage_gate.py "${{ matrix.service.assembly }}" "${{ matrix.service.min_coverage }}"
+          $(find TestResults -name coverage.cobertura.xml) | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------------- calidad: clean code
+  clean-code:
+    name: Calidad · clean code · ${{ matrix.service.name }}
     needs: changes
     if: needs.changes.outputs.any_dotnet == 'true'
     runs-on: ubuntu-latest
@@ -81,47 +203,6 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
-      - uses: actions/cache@v4
-        with:
-          path: ~/.nuget/packages
-          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', 'Directory.Build.props') }}
-          restore-keys: nuget-${{ runner.os }}-
-      - name: Compilar
-        run: dotnet build "${{ matrix.service.project }}" -c Release
-      - name: Pruebas unitarias
-        if: matrix.service.unit != ''
-        run: >
-          dotnet test "${{ matrix.service.unit }}" -c Release
-          --logger "trx;LogFileName=unit.trx" --results-directory TestResults
-          --collect:"XPlat Code Coverage"
-      - name: Pruebas de integración (SQL Server efímero con Testcontainers)
-        if: matrix.service.integration != ''
-        run: >
-          dotnet test "${{ matrix.service.integration }}" -c Release
-          --logger "trx;LogFileName=integration.trx" --results-directory TestResults
-          --collect:"XPlat Code Coverage"
-      - name: Resumen de pruebas
-        if: always() && (matrix.service.unit != '' || matrix.service.integration != '')
-        run: |
-          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
-          import glob, xml.etree.ElementTree as ET
-          ns = {"t": "http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}
-          print("### Pruebas · ${{ matrix.service.name }}\n\n| Fichero | Total | Superadas | Fallidas |\n|---|---:|---:|---:|")
-          for f in sorted(glob.glob("TestResults/*.trx")):
-              c = ET.parse(f).getroot().find(".//t:Counters", ns).attrib
-              print(f"| {f.split('/')[-1]} | {c['total']} | {c['passed']} | {c['failed']} |")
-          PY
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: test-results-${{ matrix.service.name }}
-          path: TestResults/
-          if-no-files-found: ignore
-      - name: Quality gate de cobertura
-        if: always() && matrix.service.min_coverage > 0
-        run: >
-          python3 scripts/coverage_gate.py "${{ matrix.service.assembly }}" "${{ matrix.service.min_coverage }}"
-          $(find TestResults -name coverage.cobertura.xml) | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Clean code en el código modificado
         run: |
           base="${{ github.event.pull_request.base.sha || github.event.before }}"
@@ -248,7 +329,7 @@ jobs:
   # ---------------------------------------------------------------- despliegue
   deploy:
     name: Despliegue en producción
-    needs: [changes, build-test, codeql, secrets, sbom]
+    needs: [changes, build, unit-tests, integration-tests, coverage, clean-code, codeql, secrets, sbom]
     if: >
       always() && github.event_name == 'push' && github.ref == 'refs/heads/master' &&
       needs.changes.outputs.deploy != '[]' &&
