@@ -155,3 +155,7 @@ coverage/
 *.swp
 *.swo
 *~
+
+# Credenciales del despliegue
+deploy/.env
+__pycache__/

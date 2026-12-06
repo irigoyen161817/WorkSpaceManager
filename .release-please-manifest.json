@@ -1,0 +1,8 @@
+{
+  "WorkSpaceManager_FullStack/src/Services/BookingService": "1.0.0",
+  "WorkSpaceManager_FullStack/src/Services/SpaceManagementService": "1.0.0",
+  "WorkSpaceManager_FullStack/src/Services/Identity": "1.0.0",
+  "WorkSpaceManager_FullStack/src/Services/Audit": "1.0.0",
+  "WorkSpaceManager_FullStack/src/Services/ApiGateway": "1.0.0",
+  "WorkSpaceManager_FullStack/src/WebApp": "1.0.0"
+}

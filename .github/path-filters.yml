@@ -1,0 +1,24 @@
+# Cada entregable se reconstruye solo si cambian sus fuentes, sus pruebas o las librerías Shared.
+shared: &shared
+  - 'WorkSpaceManager_FullStack/src/Shared/**'
+  - 'Directory.Build.props'
+booking-service:
+  - *shared
+  - 'WorkSpaceManager_FullStack/src/Services/BookingService/**'
+  - 'tests/BookingService.*/**'
+space-service:
+  - *shared
+  - 'WorkSpaceManager_FullStack/src/Services/SpaceManagementService/**'
+  - 'tests/SpaceManagementService.*/**'
+identity-service:
+  - *shared
+  - 'WorkSpaceManager_FullStack/src/Services/Identity/**'
+audit-service:
+  - *shared
+  - 'WorkSpaceManager_FullStack/src/Services/Audit/**'
+api-gateway:
+  - 'WorkSpaceManager_FullStack/src/Services/ApiGateway/**'
+web-app:
+  - 'WorkSpaceManager_FullStack/src/WebApp/**'
+mobile-app:
+  - 'WorkSpaceManager_FullStack/src/MobileApp/**'
