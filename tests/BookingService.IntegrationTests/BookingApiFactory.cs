@@ -3,6 +3,7 @@ using System.Text.Encodings.Web;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -26,13 +27,17 @@ public sealed class BookingApiFactory : WebApplicationFactory<Program>, IAsyncLi
         .WithImage("mcr.microsoft.com/mssql/server:2022-latest")
         .Build();
 
+    // Testcontainers apunta a la base master; el servicio necesita su propia base de datos.
+    private string ConnectionString =>
+        new SqlConnectionStringBuilder(_sql.GetConnectionString()) { InitialCatalog = "WSM_Booking_Test" }.ConnectionString;
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
         builder.ConfigureAppConfiguration((_, config) =>
             config.AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["ConnectionStrings:DefaultConnection"] = _sql.GetConnectionString(),
+                ["ConnectionStrings:DefaultConnection"] = ConnectionString,
                 ["Keycloak:Authority"] = "http://localhost",
                 ["Keycloak:Realm"] = "test",
                 ["Keycloak:Audience"] = "test"
