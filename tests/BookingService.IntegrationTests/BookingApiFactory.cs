@@ -10,6 +10,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Testcontainers.MsSql;
 using WorkSpaceManager.BookingService.Data;
+using WorkSpaceManager.Shared.Models;
 using Xunit;
 
 namespace WorkSpaceManager.BookingService.IntegrationTests;
@@ -66,6 +67,15 @@ public sealed class BookingApiFactory : WebApplicationFactory<Program>, IAsyncLi
         var db = scope.ServiceProvider.GetRequiredService<BookingDbContext>().Database;
         await db.EnsureDeletedAsync();
         await db.EnsureCreatedAsync();
+
+        // Las reservas tienen clave ajena a Users: el usuario del token debe existir.
+        var context = scope.ServiceProvider.GetRequiredService<BookingDbContext>();
+        context.Users.Add(new User
+        {
+            Id = UserId, TenantId = TenantId, EmployeeId = "E-0001", FirstName = "Ana", LastName = "Pruebas",
+            Email = "ana.pruebas@example.test", KeycloakUserId = UserId.ToString()
+        });
+        await context.SaveChangesAsync();
     }
 
     async Task IAsyncLifetime.DisposeAsync()
