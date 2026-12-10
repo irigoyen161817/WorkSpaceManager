@@ -26,6 +26,7 @@ API = "https://api.github.com"
 # Un despliegue requirió una corrección urgente si el siguiente viene de una PR con la etiqueta
 # "hotfix" o es una reversión (título de PR o mensaje de commit que empieza por revert).
 HOTFIX_LABEL = "hotfix"
+CHANGE_FAILURE_LABELS = {"deployment-failure", "change-failure"}
 REVERT = re.compile(r"^revert", re.IGNORECASE)
 
 
@@ -120,6 +121,7 @@ def collect(gh, env, since):
             "number": i["number"], "title": i["title"], "created_at": ts(i["created_at"]),
             "closed_at": ts(i["closed_at"]) if i.get("closed_at") else None,
             "sha": sha.group(1) if sha else None,
+            "labels": {l["name"] for l in i.get("labels", [])},
         })
     return deployments, incidents
 
@@ -166,12 +168,16 @@ def is_hotfix(gh, sha):
 
 def failed_deployments(gh, deployments, incidents):
     """Un despliegue cuenta como fallido si termina en failure/error, si una incidencia
-    lo referencia o si el siguiente despliegue es un hotfix (etiqueta) o un revert."""
+    atribuida al cambio lo referencia o si el siguiente despliegue es un hotfix (etiqueta)
+    o un revert. El monitor anota en toda incidencia el commit desplegado, pero una caída
+    no siempre la causa el cambio: solo cuentan las incidencias con la etiqueta
+    deployment-failure, que pone el pipeline, o change-failure, que pone quien la resuelve."""
+    caused = [i for i in incidents if i["sha"] and i["labels"] & CHANGE_FAILURE_LABELS]
     failed = set()
     for idx, d in enumerate(deployments):
         if d["state"] in ("failure", "error"):
             failed.add(d["id"])
-        if any(i["sha"] and d["sha"].startswith(i["sha"]) for i in incidents):
+        if any(d["sha"].startswith(i["sha"]) for i in caused):
             failed.add(d["id"])
         if idx + 1 < len(deployments) and is_hotfix(gh, deployments[idx + 1]["sha"]):
             failed.add(d["id"])
@@ -211,7 +217,7 @@ def main():
     cfr = round(100 * len(failed) / len(finished), 1) if finished else None
 
     restored = [hours(i["closed_at"] - i["created_at"]) for i in incidents if i["closed_at"]]
-    mttr = statistics.median(restored) if restored else None
+    mttr = round(statistics.median(restored), 2) if restored else None
 
     report = {
         "repo": args.repo, "environment": args.env, "window_days": args.days,
